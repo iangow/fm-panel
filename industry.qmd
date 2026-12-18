@@ -1,0 +1,440 @@
+---
+title: "Can the panel supply the missing Fama–MacBeth covariances?"
+subtitle: "A constant slope with industry-year shocks"
+jupyter: python3
+format:
+  html:
+    toc: true
+    embed-resources: true
+    html-math-method: mathml
+    code-fold: true
+    code-tools: true
+    theme: cosmo
+    number-sections: true
+---
+
+The [first experiment](fm-panel.html) gave every firm the same exposure to a year shock.
+Each annual regression had an intercept, so those shocks dropped out of its slope.
+Here firms in the same industry share additional shocks to the regressor and the error.
+These survive the annual intercepts.
+
+The slope is **one for every firm in every year**.
+The experiment asks whether we can keep the Fama–MacBeth (FM) estimate of variation across years and use the panel to estimate just the serial covariances.
+
+The [simulation results](#rejection-rates) turn on which shocks persist.
+Matching firms works well when only firm shocks carry over between years.
+When industry shocks persist too, the adjustment misses pairs of different firms in the same industry.
+The [variance comparison](#variance-recovery) separates this effect from the choice of critical value.
+
+## What is missing from FM-t?
+
+Write $b_t$ for the annual slope, $\bar b$ for its average, and $d_t=b_t-\bar b$.
+Every method below uses this same $\bar b$.
+For a common expected slope, let $\Omega$ be the covariance matrix of the $T$ estimates.
+The identity $\sum_t d_t^2 = \sum_t (b_t-\beta)^2 - T(\bar b-\beta)^2$ gives
+
+$$
+V_{\mathrm{FM}} = \frac{\sum_t d_t^2}{T(T-1)}, \qquad
+\operatorname{Var}(\bar b)-E[V_{\mathrm{FM}}]
+= \frac{2}{T(T-1)}\sum_{s<t}\Omega_{ts}.
+$$
+
+The denominator accounts for estimating the mean from the same annual slopes.
+The identity requires neither equal annual variances nor a particular autocorrelation pattern.
+
+Ordinary FM-NW estimates the lagged products using $d_t d_s$.
+With ten years there are just nine adjacent pairs.
+Instead we estimate each $\Omega_{ts}$ using the firms or industries observed in both years.
+The proposed variance is
+
+$$
+V_{\mathrm{FM}} + \frac{2}{T(T-1)}
+\sum_{s<t} w_{t-s}\widehat C_{ts}.
+$$
+
+I compare Bartlett weights $w_h=\max(1-h/(L+1),0)$ for $L=1$ and $L=T-1$ with equal weights $w_h=1$ at all lags.
+The equal-weight case has no Newey–West taper.
+With the actual covariances and equal weights the expression is unbiased for the variance.
+That identity alone does not establish the size of a test.
+
+### Who should be paired?
+
+Let $z_{it}=x_{it}-\bar x_t$, $a_{it}=z_{it}/\sum_j z_{jt}^2$, and $q_{it}=a_{it}\hat u_{it}$ using the residual from the annual regression.
+For industry $g$, define $Q_{gt}=\sum_{i\in g}q_{it}$.
+
+$$
+\widehat C^{F}_{ts} = \sum_i q_{it}q_{is},
+\qquad
+\widehat C^{I}_{ts} = \sum_g Q_{gt}Q_{gs}.
+$$
+
+Consider two different firms in the same industry.
+FM-t already reflects variation due to shocks they share in the same year.
+If the shocks are independent across years, there is no industry covariance to add across years.
+If those shocks persist, the errors of one firm today and the other next year can covary.
+Only the second expression includes those pairs.
+
+```{python}
+#| code-fold: false
+import numpy as np
+from fm_panel import annual_fit
+from industry import draw, mix, totals
+
+N, T, G = 500, 10, 50
+firms = draw(np.random.default_rng(2021), N, T, 0.5)
+industries = draw(np.random.default_rng(113), G, T, 0.8)
+x, y = mix(firms, industries, share=0.5)
+b, q, _ = annual_fit(x, y)
+Q = totals(q, G)
+C_firm = q.T @ q
+C_industry = Q.T @ Q
+
+fm_var = b.var(ddof=1) / T
+
+def corrected_variance(cov, lags=None):
+    correction = 0.0
+    for h in range(1, T):
+        weight = 1 if lags is None else max(1 - h / (lags + 1), 0)
+        correction += weight * cov.diagonal(h).sum()
+    return fm_var + 2 * correction / (T * (T-1))
+
+print(f"Average slope              {b.mean():.6f}")
+print(f"FM-t SE                    {np.sqrt(fm_var):.6f}")
+for label, cov in [("Firm", C_firm), ("Industry", C_industry)]:
+    print(f"{label:8s}   9 Bartlett lags  {np.sqrt(corrected_variance(cov, 9)):.6f}")
+    print(f"{label:8s}   All pairs        {np.sqrt(corrected_variance(cov)):.6f}")
+```
+
+The industry correction uses only the off-diagonal entries of $Q'Q$.
+Industry clustering on the fully interacted regression instead uses the whole matrix, including its diagonal, to estimate $\operatorname{Var}(\bar b)$.
+Both assume that industry membership identifies the relevant cross-year dependence after eliminating the common year effects.
+Treating each industry-year as a separate cluster would discard the cross-year pairs entirely.
+
+## How the shocks are generated
+
+The experiment starts with two independent calls to `era_pl.get_got_data()`, using the [Chapter 5](https://iangow.github.io/era_pl_book/stat-inf.html#sec-dependence) loadings of 0.75.
+One call gives a history for each firm.
+The other gives a history for each industry.
+For each of `x` and `y`, the combined panel equals $\sqrt{1-\lambda}$ times the firm draw plus $\sqrt{\lambda}$ times the corresponding industry draw.
+Both calls generate $y=x+e$, so the combined panel does too.
+The regressor and error processes use independent innovations.
+
+The industry share $\lambda$ is the fraction of variance left after removing the population-wide year component that is shared by firms in the same industry.
+For $\lambda=0.5$, the correlation between two different firms in the same industry is 0.5 after removing that component, both for `x` and for the error.
+The two processes have the same persistence within each level.
+The firm component has AR coefficient $\rho_F$ and the industry component has AR coefficient $\rho_I$.
+Changing $\rho_I$ preserves the contemporaneous covariance structure.
+The industry assignments are fixed, with ten firms per industry in the main design.
+The simulations reuse the same innovations across persistence settings and industry shares.
+
+### A benchmark available only in the simulation
+
+Conditional on `x`, let $A_{gt}=\sum_{i\in g}a_{it}$ and $h=|t-s|$.
+The exact covariance of annual slopes is
+
+$$
+\Omega_{ts}=(1-0.75^2)\left[
+(1-\lambda)\rho_F^h\sum_i a_{it}a_{is}
++\lambda\rho_I^h\sum_g A_{gt}A_{gs}\right].
+$$
+
+The common year component drops out because $\sum_i a_{it}=0$.
+At positive lags the second term disappears when $\rho_I=0$.
+The simulation records both the exact conditional variance $\sum_{ts}\Omega_{ts}/T^2$ and the FM variance with the exact off-diagonal terms added.
+The latter isolates the sampling noise that remains from FM-t itself.
+
+```{python}
+#| code-summary: "Check the variance identity, the FM estimates and the panel covariance calculations"
+import polars as pl
+import statspai as sp
+from numpy.testing import assert_allclose
+from statsmodels.regression.linear_model import OLS, WLS
+from statsmodels.stats.sandwich_covariance import cov_cluster, cov_cluster_2groups
+from industry import estimates, exact_covariance
+
+def check(actual, expected):
+    assert_allclose(actual, expected, atol=1e-12, rtol=0)
+
+omega = exact_covariance(x, G, 0.5, 0.5, 0.8)
+expected_fm = (omega.trace() - omega.sum() / T) / (T * (T-1))
+check(expected_fm + corrected_variance(omega) - fm_var, omega.sum() / T**2)
+slope, v = estimates(x, y, G)
+for label, cov in [("firm", C_firm), ("industry", C_industry)]:
+    for name, L in [("NW(1)", 1), ("NW(T-1)", T-1), ("all", None)]:
+        check(v[f"FM + {label} {name}"], corrected_variance(cov, L))
+
+firm = np.repeat(np.arange(N), T)
+year = np.tile(np.arange(T), N)
+group = firm // (N // G)
+data = pl.DataFrame(dict(x=x.ravel(), y=y.ravel(), firm=firm, year=year, industry=group))
+for name, L in [("FM-t", 0), ("FM-NW(1)", 1), ("FM-NW(T-1)", T-1)]:
+    model = sp.fama_macbeth("y ~ x", data=data, time="year", lags=L)
+    check(model.params["x"], slope)
+    check(model.std_errors["x"]**2, v[name])
+
+formula = "y ~ C(year, Sum) * x"
+for name, options in [
+    ("Firm cluster", dict(cluster="firm")),
+    ("Industry cluster", dict(cluster="industry")),
+    ("Firm NW(T-1)", dict(robust="hac", hac_panel=("firm", "year"),
+                          hac_small=True, hac_lags=T-1)),
+]:
+    model = sp.regress(formula, data=data, **options)
+    check(model.params["x"], slope)
+    check(model.std_errors["x"]**2, v[name])
+
+D = np.eye(T)[year]
+fit = OLS(y.ravel(), np.column_stack((D, D * x.ravel()[:, None]))).fit()
+check(cov_cluster(fit, group, use_correction=False)[T:, T:], C_industry)
+check(cov_cluster(fit, firm, use_correction=False)[T:, T:], C_firm)
+z = x - x.mean(axis=0)
+weights = np.tile(1 / (z*z).sum(axis=0), N)
+wls = WLS(y.ravel(), np.column_stack((D, x.ravel())), weights=weights).fit()
+check(wls.params[-1], slope)
+two_way = cov_cluster_2groups(wls, group, year, use_correction=False)[0]
+check(two_way[-1, -1] * T / (T-1), v["WLS industry and year"])
+```
+
+## Rejection rates with 500 firms and 10 years {#rejection-rates}
+
+Each column uses 10,000 draws, 50 industries, $\rho_F=0.5$ and $\lambda=0.5$.
+Each test is two-sided and the true null is $\beta=1$.
+The three columns vary the persistence of the industry component in both `x` and the error.
+For a rejection probability of 5%, the Monte Carlo standard error is about 0.22 percentage points.
+The estimated sampling standard deviation is the standard deviation of the 10,000 FM slopes.
+
+```{python}
+#| include: false
+from pathlib import Path
+from html import escape
+from IPython.display import HTML, display
+from industry import DESIGNS, SEED, run
+
+path = Path("industry.csv")
+results = pl.read_csv(path) if path.exists() else run()
+assert results["draws"].unique().to_list() == [10_000]
+assert results["seed"].unique().to_list() == [SEED]
+assert results.height == len(DESIGNS) * 7 * (len(v)+2)
+
+def table(headers, rows):
+    head = "".join(f"<th>{escape(h)}</th>" for h in headers)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in row) + "</tr>"
+        for row in rows
+    )
+    display(HTML(f'<table class="table table-sm"><thead><tr>{head}</tr></thead>'
+                 f'<tbody>{body}</tbody></table>'))
+
+lookup = {(r["n"], r["periods"], r["groups"], r["rho_f"], r["share"],
+           r["rho_g"], r["method"]): r for r in results.iter_rows(named=True)}
+assert len(lookup) == results.height
+
+def row(method, field, design=DESIGNS[0], share=0.5, fmt=".2%"):
+    return [format(lookup[(*design, share, rho, method)][field], fmt)
+            for rho in [0., 0.5, 0.8]]
+
+def comparison(methods, field, fmt=".2%", show_sd=False):
+    rows = [(label, *row(method, field, fmt=fmt)) for label, method in methods]
+    if show_sd:
+        rows.insert(0, ("Sampling SD", *row("FM-t", "sd", fmt=".5f")))
+    table(["Method", "Independent", "ρ = 0.5", "ρ = 0.8"], rows)
+```
+
+### Keep the cutoff fixed
+
+Use $t_9$ for every row here, the same reference as the original FM-t calculation.
+This choice allows a direct comparison of the standard errors.
+It is an approximation for the corrected tests.
+
+```{python}
+#| code-summary: "Compare nominal 5% tests using the same FM coefficient and cutoff"
+methods = [
+    ("FM-t", "FM-t"),
+    ("FM-NW, 1 lag", "FM-NW(1)"),
+    ("FM-NW, 9 lags", "FM-NW(T-1)"),
+    ("FM-t + firm products, 9 lags", "FM + firm NW(T-1)"),
+    ("FM-t + industry products, 1 lag", "FM + industry NW(1)"),
+    ("FM-t + industry products, 9 lags", "FM + industry NW(T-1)"),
+    ("FM-t + industry products, untapered", "FM + industry all"),
+]
+comparison(methods, "t_05")
+```
+
+The comparison between the two nine-lag panel corrections isolates the effect of including pairs from different firms in the same industry.
+When only firms have persistent shocks, the two corrections perform similarly.
+When industry shocks persist, matching firms misses the largest part of the correction.
+
+The comparison with ordinary nine-lag FM-NW also matters.
+Simply increasing the lag count performs poorly.
+By construction, $\sum_t d_t=0$, so adding *all* cross-year products of the $d_t$ without tapering would give zero variance.
+Industry contributions have no corresponding restriction on their sum over time.
+
+For the independent industry shocks, 6 of the 10,000 nine-lag industry variances and 33 untapered industry variances were nonpositive.
+There were no such cases in the other two main columns for these two estimators.
+Rejection rates and mean SEs exclude nonpositive estimates.
+The average variance calculations below retain them.
+
+### How much of the missing variance is recovered? {#variance-recovery}
+
+For each draw the exact extra term is $2\sum_{s<t}\Omega_{ts}/[T(T-1)]$.
+The entries below are the sample mean of the estimated extra term divided by the sample mean of the exact term.
+They are independent of any critical value.
+
+```{python}
+#| code-summary: "Compare the estimated and exact average additions to FM-t"
+def recovered(method, rho):
+    def mean_variance(name):
+        return lookup[(*DESIGNS[0], 0.5, rho, name)]["mean_var"]
+    baseline = mean_variance("FM-t")
+    return ((mean_variance(method) - baseline)
+            / (mean_variance("FM + known covariances") - baseline))
+
+table(["Correction", "Independent", "ρ = 0.5", "ρ = 0.8"],
+      [(label, *(f"{recovered(name, rho):.1%}" for rho in [0., 0.5, 0.8]))
+       for label, name in [
+           ("Firm, 9 lags", "FM + firm NW(T-1)"),
+           ("Firm, untapered", "FM + firm all"),
+           ("Industry, 1 lag", "FM + industry NW(1)"),
+           ("Industry, 9 lags", "FM + industry NW(T-1)"),
+           ("Industry, untapered", "FM + industry all"),
+       ]])
+```
+
+In the most persistent case, matching firms recovers about 15% of the missing variance with nine Bartlett lags.
+Matching industries recovers about 73%, rising to about 93% without tapering.
+When industry shocks are independent across years, even the untapered firm correction recovers almost all of the missing variance.
+The missing term in this last case is small because only the firm component contributes to it.
+
+### Compare estimated and actual standard errors
+
+```{python}
+#| code-summary: "Compare mean SEs with the dispersion of FM slopes"
+benchmarks = [
+    ("Interacted OLS, firm NW", "Firm NW(T-1)"),
+    ("Interacted OLS, firm clusters", "Firm cluster"),
+    ("Interacted OLS, industry clusters", "Industry cluster"),
+    ("WLS, industry and year clusters", "WLS industry and year"),
+]
+comparison(methods[:2] + methods[3:] + benchmarks
+           + [("FM-t + exact cross-year term", "FM + known covariances")],
+           "mean_se", fmt=".5f", show_sd=True)
+```
+
+At $\rho_I=0.8$, the mean nine-lag industry SE is about 0.0401 compared with a sampling SD of 0.0460.
+A rejection rate near 5% with $t_9$ partly reflects the larger critical value offsetting this shortfall.
+Dropping the taper yields a closer mean SE but changes the reference distribution of the test statistic.
+
+The interacted models use sum coding for year.
+Their firm NW row uses $T-1$ lags and the $n/(n-k)$ correction with $n=NT$ and $k=2T$.
+The one-way clustered models use CR1.
+The WLS model has year intercepts and a common slope, with each observation weighted by $1/\sum_i z_{it}^2$ within year.
+The two-way estimate uses the industry and year cluster variances less the industry-year intersection, multiplied by $T/(T-1)$.
+Its close agreement with the untapered correction follows from the [two-way identity in the first note](fm-panel.html#compare-with-two-way-clustering), now grouping firms by industry.
+The WLS and annual regression residuals differ.
+
+### How sensitive are the tests to critical values?
+
+All entries here are rejection rates in the $\rho_I=0.8$ column.
+The normal cutoff is common to all rows.
+The Student cutoff uses 9 degrees of freedom for the FM-based rows and two-way WLS, 499 for firm-based inference on interacted OLS, and 49 for industry clustering.
+
+```{python}
+#| code-summary: "Compare the normal and Student cutoffs for 5% and 1% tests"
+table(["Method", "5% normal", "5% Student", "1% normal", "1% Student"],
+      [(label, *(row(name, field)[2] for field in ["z_05","t_05","z_01","t_01"]))
+       for label, name in methods[:2] + methods[3:] + benchmarks
+       + [("FM-t + exact cross-year term", "FM + known covariances")]])
+```
+
+Even adding the exact cross-year term to FM-t gives different rejection rates under the two cutoffs.
+With highly persistent industry shocks the correction accounts for much of the total variance.
+The remaining uncertainty in the standard error can then be much smaller than the variability implicit in $t_9$.
+For comparison, using the full known conditional variance and a normal cutoff gives an exact test in this Gaussian simulation.
+
+### Isolate persistent firm shocks
+
+In the main design, when industry shocks are independent over time, the firm correction is small and ordinary FM-t already performs well at the 5% level.
+For a more demanding test of the firm correction alone, keep industry shocks independent over time, reduce their share to 25% and raise firm persistence to 0.8.
+The same 50 industries are present, but the firm correction uses no industry labels.
+
+```{python}
+#| code-summary: "Keep industry dependence within years and increase persistence within firms"
+firm_only = [(label, lookup[(*DESIGNS[2], 0.25, 0., name)]) for label, name in [
+    ("FM-t", "FM-t"),
+    ("FM-NW, 1 lag", "FM-NW(1)"),
+    ("FM-t + firm products, 9 lags", "FM + firm NW(T-1)"),
+    ("FM-t + firm products, untapered", "FM + firm all"),
+    ("FM-t + industry products, 9 lags", "FM + industry NW(T-1)"),
+]]
+table(["Method", "Slope SD", "Mean SE", "5% normal", "5% Student (9 df)"],
+      [(name, f"{r['sd']:.5f}", f"{r['mean_se']:.5f}",
+        f"{r['z_05']:.2%}", f"{r['t_05']:.2%}") for name, r in firm_only])
+```
+
+The untapered firm correction gives a mean SE of 0.02442 against a sampling SD of 0.02429.
+The corresponding rejection rates of 5.61% and 2.86% again show how much the cutoff matters.
+Here FM-t can account for the contemporaneous dependence and the panel can supply the missing lagged covariances even without identifying the industries.
+
+### Vary the design
+
+The following are 5% tests for the FM-t variance plus industry products, using $T-1$ Bartlett lags and a $t_{T-1}$ reference.
+The first rows vary one feature of the main design at a time.
+The last uses the dimensions of [GOT's simulation](https://doi.org/10.2308/accr.2010.85.2.483) with industry effects added.
+It changes the number of firms, years and industries together.
+
+```{python}
+#| code-summary: "Change the variance share, firm persistence, number of industries and sample size"
+selected = [
+    ("Main design", DESIGNS[0], 0.5),
+    ("25% industry share", DESIGNS[0], 0.25),
+    ("Independent firm shocks", DESIGNS[1], 0.5),
+    ("Firm persistence of 0.8", DESIGNS[2], 0.5),
+    ("25 industries", DESIGNS[3], 0.5),
+    ("200 firms, 40 years, 20 industries", DESIGNS[4], 0.5),
+]
+table(["Design", "Independent", "ρ = 0.5", "ρ = 0.8"],
+      [(label, *row("FM + industry NW(T-1)", "t_05", design, share))
+       for label, design, share in selected])
+```
+
+With 25 industries the rejection rate at high persistence rises to 6.93%.
+For 200 firms, 40 years and 20 industries it is 7.46%.
+The 50-industry results therefore do not justify treating this as a generally calibrated test.
+
+## Interpretation
+
+There are two distinct roles for the data.
+The dispersion of annual slopes reflects arbitrary contemporaneous shocks under the common-mean assumption, but is biased as an estimate of the variance of their mean when years covary.
+The panel provides repeated observations on the units through which that covariance arises.
+
+**When the industry shocks are independent across years, the proposed correction can use firms alone.**
+One can leave the cross-sectional variation to FM-t.
+When industry shocks persist, the correction also needs pairs of different firms in the same industry.
+That requires substantive information about the source of dependence.
+In that case ordinary industry clustering on the interacted fit is a useful benchmark.
+
+The results support the use of the panel to estimate lagged products.
+They leave open how to choose the taper and critical value together and what to do about negative variance estimates.
+A favorable rejection rate at one nominal level settles neither question.
+
+## Reproduction
+
+Run these commands from `research/fm-panel` with the project's Python environment active.
+
+```{bash}
+#| eval: false
+python industry.py --workers 5
+quarto render industry.qmd
+```
+
+The script imports the annual regression calculation and panel alignment checks from `fm_panel.py`.
+The default seed is 20261218.
+Each of five designs uses 10,000 firm panels, with seven combinations of industry shares and persistence per design, including a zero-share control.
+Comparisons within a design are paired.
+The 35 cells are not independent replications of one another.
+
+The render reads `industry.csv` if present and runs the simulation if absent.
+The file reports the SEs, mean variances, nonpositive counts, both cutoffs and both test sizes for every design.
+It also includes a multiplicative alternative, `FM scaled`.
+For that sensitivity check, replace $\Omega$ by the industry covariance matrix (optionally Bartlett weighted), and multiply $V_{\mathrm{FM}}$ by the implied ratio $\operatorname{Var}(\bar b)/E[V_{\mathrm{FM}}]$.
+All other FM corrections in this note are additive.

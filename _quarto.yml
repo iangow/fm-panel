@@ -1,0 +1,6 @@
+project:
+  type: default
+  render:
+    - fm-panel.qmd
+    - industry.qmd
+    - firm-note.qmd

@@ -1,0 +1,558 @@
+---
+title: "Fama–MacBeth slopes in a panel regression"
+subtitle: "What changes when we match firms across years?"
+jupyter: python3
+format:
+  html:
+    toc: true
+    embed-resources: true
+    html-math-method: mathml
+    code-fold: true
+    code-tools: true
+    theme: cosmo
+    number-sections: true
+---
+
+A panel regression can give every year equal weight and reproduce the Fama–MacBeth (FM) estimates exactly.
+The important choice for inference is which observations we pair when estimating covariances.
+For the [Chapter 5 simulation](https://iangow.github.io/era_pl_book/stat-inf.html#sec-dependence), matching the same firm across years works well because the annual intercepts absorb the common shocks.
+Using all within-firm pairs without tapering gives a firm-clustered standard error for the FM slope.
+
+The [plain Newey–West calculation](#plain-nw) and the [interacted regression](#short-implementation) use the same panel identifiers.
+The [simulation results](#simulations) show what changes when the regression changes.
+
+## Start with the Chapter 5 panel
+
+The data contain 500 firms observed for 10 years.
+The slope is one, so we can measure how often we reject a true null.
+[Table 5.6](https://iangow.github.io/era_pl_book/stat-inf.html#tbl-fm-nw) gives the benchmark for the first draw.
+
+```{python}
+#| code-fold: false
+import numpy as np
+import statspai as sp
+from era_pl import get_got_data
+
+N, T = 500, 10
+test = get_got_data(
+    np.random.default_rng(2021), N=N, T=T,
+    Xvol=0.75, Evol=0.75, rho_X=0.5, rho_E=0.5,
+).sort("firm", "year")
+
+fm = sp.fama_macbeth("y ~ x", data=test, time="year")
+nw = sp.fama_macbeth("y ~ x", data=test, time="year", lags=1)
+print(f"Average slope  {fm.params['x']:.6f}")
+print(f"FM-t SE        {fm.std_errors['x']:.6f}")
+print(f"FM-NW(1) SE    {nw.std_errors['x']:.6f}")
+```
+
+## Plain Newey–West in GOT {#plain-nw}
+
+The [GOT simulation](https://github.com/iangow/got/blob/main/Code/matlab/CoreSimulation.m#L23-L54) fits pooled OLS with one intercept and one slope.
+It uses $L=T-1$ lags for plain Newey–West and one lag for FM-NW.
+The lag counts are 39 and 1 in [Section IV of the paper](https://doi.org/10.2308/accr.2010.85.2.483) and 9 and 1 in this shorter panel.
+
+```{python}
+#| code-fold: false
+plain_nw = sp.regress(
+    "y ~ x", data=test, robust="hac",
+    hac_panel=("firm", "year"), hac_lags=T-1, hac_small=True,
+)
+print(f"Pooled slope  {plain_nw.params['x']:.6f}")
+print(f"Plain NW SE   {plain_nw.std_errors['x']:.6f}")
+```
+
+Let $q_{it}$ be the regressor vector including the constant, multiplied by the pooled OLS residual.
+The [original MATLAB routine](https://github.com/iangow/got/blob/main/Code/matlab/NeweyWestPanelStata.m#L52-L69) forms the middle of the sandwich by adding the lag-zero products and the symmetrized lagged products within firms.
+
+$$
+M = \sum_i\sum_t q_{it}q_{it}'
++\sum_{h=1}^L\left(1-\frac{h}{L+1}\right)
+\sum_i\sum_{t=h+1}^T
+(q_{it}q_{i,t-h}' + q_{i,t-h}q_{it}').
+$$
+
+With $n=NT$ rows and $k$ fitted coefficients, the covariance is $[n/(n-k)](X'X)^{-1}M(X'X)^{-1}$.
+Here $k=2$ and `hac_small=True` supplies the multiplier.
+With nine lags the weights run from 0.9 at lag one to 0.1 at lag nine.
+The panel identifiers prevent the last observation of one firm being paired with the first observation of another.
+This version omits all cross-firm products, including those for different firms in the same year.
+A common year shock can therefore make the pooled standard error much too small.
+
+```{python}
+#| code-summary: "Rebuild the full pooled sandwich from lagged products"
+from numpy.testing import assert_allclose
+
+pooled_x = np.column_stack((np.ones(N*T), test["x"].to_numpy()))
+pooled_y = test["y"].to_numpy()
+coef = np.linalg.lstsq(pooled_x, pooled_y, rcond=None)[0]
+q = (pooled_x * (pooled_y - pooled_x @ coef)[:, None]).reshape(N, T, 2)
+M = np.einsum("itj,itk->jk", q, q)
+for h in range(1, T):
+    cross = np.einsum("itj,itk->jk", q[:, h:], q[:, :-h])
+    M += (1 - h/T) * (cross + cross.T)
+bread = np.linalg.inv(pooled_x.T @ pooled_x)
+cov = (N*T / (N*T-2)) * bread @ M @ bread
+assert_allclose(coef, plain_nw.params[["Intercept", "x"]], atol=1e-12, rtol=0)
+assert_allclose(np.sqrt(cov.diagonal()), plain_nw.std_errors[["Intercept", "x"]],
+                atol=1e-12, rtol=0)
+```
+
+## Get FM from a single regression
+
+### Interact every regressor with year
+
+Let $X_t$ include a constant.
+Regress $y$ on a separate copy of every column of $X_t$ for each year.
+The least-squares objective separates into $T$ problems, so the estimates in block $t$ are exactly $\hat\beta_t=(X_t'X_t)^{-1}X_t'y_t$.
+Take an equal-weighted contrast of the corresponding coefficients across blocks.
+This works with several regressors and different sample sizes, provided each year's design has full column rank.
+Any positive weight constant within a year leaves that year's solution unchanged.
+
+```{python}
+#| code-fold: false
+from statsmodels.regression.linear_model import OLS, WLS
+
+firm, year, x, y = (test[k].to_numpy() for k in ("firm", "year", "x", "y"))
+D = np.eye(T)[year]
+fit = OLS(y, np.column_stack((D, D * x[:, None]))).fit()
+alpha, b = np.split(fit.params, 2)
+a = np.r_[np.zeros(T), np.ones(T) / T]
+print(f"Average intercept  {alpha.mean():.6f}")
+print(f"Average slope      {a @ fit.params:.6f}")
+```
+
+```{python}
+#| include: false
+
+coefficients = fm.model_info["period_coefs"].sort_index()[["Intercept", "x"]]
+assert_allclose(np.column_stack((alpha, b)), coefficients, atol=1e-12, rtol=0)
+assert_allclose([alpha.mean(), b.mean()], fm.params[["Intercept", "x"]],
+                atol=1e-12, rtol=0)
+```
+
+### Put the average slope directly on `x`
+
+For one regressor, define $z_{it}=x_{it}-\bar x_t$ and $S_t=\sum_i z_{it}^2$.
+OLS with year intercepts and a common slope weights annual slopes by $S_t$.
+Assign each row in year $t$ the WLS weight $1/S_t$.
+The common slope then equals
+
+$$
+\frac{\sum_t S_t^{-1}\sum_i z_{it}y_{it}}{\sum_t S_t^{-1} S_t}
+=\frac{1}{T}\sum_t\hat b_t=\bar b.
+$$
+
+```{python}
+#| code-fold: false
+z = x - np.bincount(year, weights=x)[year] / np.bincount(year)[year]
+S = np.bincount(year, weights=z**2)
+design = np.column_stack((D, x))
+pooled = OLS(y, design).fit()
+wls = WLS(y, design, weights=1 / S[year]).fit()
+print(f"Year intercepts, OLS  {pooled.params[-1]:.6f}")
+print(f"Year intercepts, WLS  {wls.params[-1]:.6f}")
+assert_allclose(wls.params[-1], b.mean(), atol=1e-12, rtol=0)
+```
+
+These two fits have different residuals.
+The WLS intercepts also need not average to the FM intercept.
+With additional controls, the same weighting trick works for a *chosen* slope after residualizing its regressor on the controls separately each year.
+A single scalar weight per year generally cannot recover all slopes at once.
+
+## Decide which observations to pair
+
+### Add across firms first
+
+In the fully interacted regression, each year's residuals are orthogonal to every regressor in that year.
+Summing scores by year gives zero.
+Clustering that fit by year, or applying Newey–West to those totals, therefore gives zero variance up to roundoff.
+
+In the common-slope WLS regression the corresponding annual total after removing year intercepts is
+
+$$
+\sum_i \frac{z_{it}\hat u^{W}_{it}}{S_t}=\hat b_t-\bar b=d_t.
+$$
+
+Its slope denominator is $T$.
+Applying a Bartlett kernel to the annual totals, with the chapter's $T/(T-1)$ variance adjustment, gives exactly FM-t at lag zero and FM-NW at any chosen bandwidth $L$.
+
+$$
+\widehat V_{\mathrm{FM\text{-}NW}}(L)=
+\frac{\sum_t d_t^2+
+2\sum_{\ell=1}^L(1-\ell/(L+1))\sum_{t=\ell+1}^T d_t d_{t-\ell}}{T(T-1)}.
+$$
+
+```{python}
+#| code-summary: "Check both identities using annual score totals"
+from statsmodels.stats.sandwich_covariance import cov_nw_groupsum
+
+def year_totals(model):
+    return np.bincount(year, weights=z * model.resid / S[year])
+
+assert_allclose(year_totals(fit), 0, atol=1e-12)
+assert_allclose(year_totals(wls), b - b.mean(), atol=1e-12)
+for L, benchmark in [(0, fm), (1, nw)]:
+    V = cov_nw_groupsum(wls, L, year, use_correction=False)
+    assert_allclose(V[-1, -1] * T / (T-1), benchmark.std_errors["x"]**2,
+                    atol=1e-12, rtol=0)
+```
+
+### Match firms first
+
+Return to the fully interacted regression.
+Write $\hat u_{it}$ for its residuals and define the contribution of firm $i$ to the estimation error of the slope in year $t$ as
+
+$$
+g_{it}=\frac{z_{it}\hat u_{it}}{S_t},
+\qquad
+\widehat C_{ts}=\sum_i g_{it}g_{is}.
+$$
+
+The $g_{it}$ sum to zero across firms in each year.
+Their products for the *same firm* in two years need not sum to zero.
+When the remaining disturbances are independent across firms, $\widehat C$ estimates the covariance matrix of the annual slopes for large $N$.
+For multiple regressors, the corresponding vector is $(X_t'X_t)^{-1}x_{it}\hat u_{it}$, where $x_{it}$ is a column vector including the intercept.
+
+```{python}
+#| code-fold: false
+g = (z * fit.resid / S[year]).reshape(N, T)
+cov_b = g.T @ g
+distance = np.abs(np.subtract.outer(np.arange(T), np.arange(T)))
+
+def firm_nw(L):
+    weights = np.maximum(1 - distance / (L + 1), 0)
+    return (cov_b * weights).sum() / T**2
+
+firm_cluster = cov_b.sum() / T**2
+```
+
+[Within-firm Newey–West](https://www.statsmodels.org/stable/generated/statsmodels.stats.sandwich_covariance.cov_nw_panel.html) tapers the cross-products.
+Even at $L=T-1$, the most distant pair receives weight $1/T$.
+Clustering by firm gives every pair weight one, including the diagonal.
+It gives the familiar cluster sandwich for the contrast $a'\hat\beta$ directly.
+
+$$
+\widehat V_{\mathrm{firm}}=\frac{1}{T^2}\sum_i\left(\sum_t g_{it}\right)^2
+=a'\widehat V_{\mathrm{cluster\ by\ firm}}a.
+$$
+
+```{python}
+#| code-fold: false
+from statsmodels.stats.sandwich_covariance import cov_cluster, cov_nw_panel
+
+V = cov_cluster(fit, firm, use_correction=False)
+print(f"Firm-clustered SE  {np.sqrt(a @ V @ a):.6f}")
+assert_allclose(a @ V @ a, firm_cluster, atol=1e-12, rtol=0)
+
+groups = [(i*T, (i+1)*T) for i in range(N)]
+for L in (1, T-1):
+    V = cov_nw_panel(fit, L, groups, use_correction=False)
+    assert_allclose(a @ V @ a, firm_nw(L), atol=1e-12, rtol=0)
+```
+
+### A short implementation in StatsPAI {#short-implementation}
+
+Sum coding constrains the year deviations in each coefficient to add to zero.
+The main effect of `x` is then the average annual slope.
+Treatment coding would give the reference year's slope instead.
+In StatsPAI 1.46.3, `hac_panel` identifies the firm and calendar year, avoiding spurious pairs between the end of one firm's history and the beginning of another's.
+
+```{python}
+#| code-fold: false
+formula = "y ~ C(year, Sum) * x"
+panel_nw = sp.regress(
+    formula, data=test, robust="hac", hac_lags=1, hac_panel=("firm", "year")
+)
+got_nw = sp.regress(
+    formula, data=test, robust="hac", hac_lags=T-1,
+    hac_panel=("firm", "year"), hac_small=True,
+)
+panel_cl = sp.regress(formula, data=test, cluster="firm")
+for model in (panel_nw, got_nw, panel_cl):
+    print(f"Slope {model.params['x']:.6f}   SE {model.std_errors['x']:.6f}")
+```
+
+The first line applies one Bartlett lag without a small-sample adjustment.
+The second uses the GOT convention on the interacted model, now with $k=2T$.
+The default firm-clustered variance includes the CR1 multiplier $[N/(N-1)][(NT-1)/(NT-2T)]$ here.
+The previous calculation used the unadjusted sandwich (CR0).
+The distinction is small with 500 firms.
+
+```{python}
+#| code-summary: "Check the coding, the small-sample adjustment and an unbalanced example"
+import polars as pl
+
+cr1 = N / (N-1) * (N*T-1) / (N*T-2*T)
+for model in (panel_nw, got_nw, panel_cl):
+    assert_allclose(model.params[["Intercept", "x"]], [alpha.mean(), b.mean()],
+                    atol=1e-12, rtol=0)
+assert_allclose(panel_nw.std_errors["x"]**2, firm_nw(1), atol=1e-12, rtol=0)
+assert_allclose(panel_cl.std_errors["x"]**2, cr1 * firm_cluster, atol=1e-12, rtol=0)
+
+other = (test.filter((3 * pl.col("firm") + pl.col("year")) % 7 != 0)
+             .with_columns(x2=pl.col("x")**2))
+other_fm = sp.fama_macbeth("y ~ x + x2", data=other, time="year")
+other_fit = sp.regress("y ~ C(year, Sum) * (x + x2)", data=other, cluster="firm")
+terms = ["Intercept", "x", "x2"]
+assert_allclose(other_fit.params[terms], other_fm.params[terms], atol=1e-12, rtol=0)
+```
+
+## Check against the known sampling variance
+
+In `era_pl.get_got_data` the common component of the error enters every firm with the same loading.
+Its contribution to each slope is zero because $\sum_i z_{it}=0$.
+The same argument removes the common component of `x`.
+With `Evol=0.75` the idiosyncratic error variance is $1-0.75^2$, and the error autocorrelation at lag $\ell$ is $0.5^\ell$.
+These are properties of the Python generator.
+The common innovation loading of 0.75 implies a contemporaneous correlation of $0.75^2$ between firms.
+
+Conditional on the entire regressor panel, the exact covariance of the annual slopes is
+
+$$
+\mathrm{Cov}(\hat b_t,\hat b_s\mid X)
+=(1-\mathrm{Evol}^2)\rho_E^{|t-s|}
+\frac{\sum_i z_{it}z_{is}}{S_t S_s}.
+$$
+
+This is a useful check because the simulator gives us the true error process.
+It also explains why the persistence of *both* series matters.
+With many firms the slope autocorrelation at lag $\ell$ is approximately $(\rho_X\rho_E)^\ell$.
+An AR coefficient of 0.8 in both processes gives a first-order slope correlation near 0.64.
+One Bartlett lag gives that covariance only half weight and discards all subsequent lags.
+
+```{python}
+#| code-summary: "Compute the exact conditional SE and compare the estimates"
+from IPython.display import display, HTML
+from html import escape
+from fm_panel import annual_fit, panel_arrays, pooled_nw, variances
+
+def table(headers, rows):
+    head = "".join(f"<th>{escape(h)}</th>" for h in headers)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{escape(str(v))}</td>" for v in row) + "</tr>"
+        for row in rows
+    )
+    display(HTML(f'<table class="table table-sm"><thead><tr>{head}</tr></thead>'
+                 f'<tbody>{body}</tbody></table>'))
+
+A = (z / S[year]).reshape(N, T)
+truth = (1 - 0.75**2) * 0.5**distance * (A.T @ A)
+exact = np.sqrt(truth.sum()) / T
+X, Y = panel_arrays(test, N, T)
+slopes, scores, shares = annual_fit(X, Y)
+v = variances(slopes, scores, shares)
+assert_allclose(slopes, b, atol=1e-12, rtol=0)
+assert_allclose(scores, g, atol=1e-12, rtol=0)
+table(["Method", "SE on the Chapter 5 draw"],
+      [(method, f"{np.sqrt(v[method]):.6f}") for method in v if method.startswith(("FM-", "Firm"))]
+      + [("Exact given x", f"{exact:.6f}")])
+```
+
+The exact SE for this draw is about 0.01825.
+The annual slopes happened to vary little around their sample mean.
+The firm-clustered estimate uses 500 firm histories to estimate the covariance across years.
+This argument applies to the slope.
+For example, the annual intercepts retain the common shocks, and firm clustering alone would miss their contribution to the variance of the mean intercept.
+
+## Allow for dependence across firms
+
+### Keep the FM variance and add a correction
+
+Suppose the annual slopes have a common expectation and covariance matrix $\Omega$.
+Let $D_\Omega=\sum_t\Omega_{tt}$ and $B_\Omega=\sum_{t\ne s}\Omega_{ts}$, counting both orders of each pair.
+The target variance is $(D_\Omega+B_\Omega)/T^2$.
+Subtracting the sample mean in the FM-t calculation also removes some of the serial covariance.
+
+$$
+E[\widehat V_{\mathrm{FM\text{-}t}}]
+=\frac{D_\Omega-(D_\Omega+B_\Omega)/T}{T(T-1)}
+=\mathrm{Var}(\bar b)-\frac{B_\Omega}{T(T-1)}.
+$$
+
+This suggests keeping the FM-t variance and estimating only the missing cross-year terms from matched firms.
+
+$$
+\widehat V_{\mathrm{add}}=
+\widehat V_{\mathrm{FM\text{-}t}}+
+\frac{\sum_{t\ne s}\widehat C_{ts}}{T(T-1)}.
+$$
+
+The expectation identity is exact.
+The substitution is an approximation that requires the matched-firm products to capture the off-diagonal covariances.
+For example, it can accommodate independent common slope shocks across years, because the FM component measures their variation.
+It will miss serial dependence in those shocks.
+
+### Compare with two-way clustering
+
+There is a close connection with [two-way clustering by firm and year](https://www.sciencedirect.com/science/article/pii/S0304405X10001923) on the common-slope WLS fit.
+Replace $g_{it}$ with $w_{it}=z_{it}\hat u^W_{it}/S_t=g_{it}+d_t z_{it}^2/S_t$ in the correction above.
+The result is exactly the unadjusted two-way WLS sandwich multiplied by $T/(T-1)$.
+The year component gives the FM-t variance and subtracting the firm-year intersection leaves just the cross-year products from the firm component.
+The two calculations use different residuals and can differ in finite samples.
+
+Applying the same two-way recipe to the fully interacted fit would make the year component zero and still subtract the intersection.
+This is why the choice of regression matters even with identical point estimates.
+
+```{python}
+#| code-summary: "Verify the WLS two-way identity and all simulation formulas"
+from statsmodels.stats.sandwich_covariance import cov_cluster_2groups
+
+two_way = cov_cluster_2groups(wls, firm, year, use_correction=False)[0]
+checks = {
+    "FM-t": fm.std_errors["x"]**2,
+    "FM-NW(1)": nw.std_errors["x"]**2,
+    "Firm NW(1)": panel_nw.std_errors["x"]**2,
+    "Firm NW(T-1)": firm_nw(T-1),
+    "Firm NW(T-1) adjusted": got_nw.std_errors["x"]**2,
+    "Firm cluster": firm_cluster,
+    "Firm cluster (CR1)": panel_cl.std_errors["x"]**2,
+    "WLS two-way": two_way[-1, -1] * T / (T-1),
+    "FM + firm covariances": fm.std_errors["x"]**2
+        + (cov_b.sum() - np.trace(cov_b)) / (T * (T-1)),
+}
+pooled_check = pooled_nw(X, Y)
+assert_allclose(pooled_check["estimate"], plain_nw.params["x"], atol=1e-12, rtol=0)
+assert_allclose(pooled_check["Pooled NW(T-1)"], plain_nw.std_errors["x"]**2,
+                atol=1e-12, rtol=0)
+assert checks.keys() == v.keys()
+for method, value in checks.items():
+    assert_allclose(v[method], value, atol=1e-12, rtol=0)
+```
+
+## How often do we reject a true null? {#simulations}
+
+For each design I generated 10,000 panels with `get_got_data()` and used the same rows for all methods.
+The test is two-sided with $H_0:\beta=1$.
+The simulation standard deviation is the sample standard deviation of the estimated slopes.
+The mean SE averages the estimated standard errors, which need not equal the square root of the mean estimated variance.
+At a true rejection probability of 5%, the Monte Carlo standard error is about 0.22 percentage points, and at 1% it is about 0.10 points.
+
+### The Chapter 5 design
+
+The first row uses the pooled coefficient and the GOT correction.
+"Firm NW" uses the interacted model, with the same correction in the row labeled "adjusted" and no correction otherwise.
+Every row after the first uses the identical FM coefficient in each draw.
+The common normal cutoff makes the effect of changing the variance estimator visible.
+The last column uses $t_{T-1}$ for FM-t, FM-NW and the two combinations, $t_{N-1}$ for the within-firm calculations and $t_{NT-2}$ for pooled OLS.
+These are sensitivity checks, with no claim of exact finite-sample distributions.
+
+```{python}
+#| code-summary: "Read the simulation summaries and compare methods"
+from pathlib import Path
+from fm_panel import run
+
+path = Path("simulation.csv")
+results = pl.read_csv(path) if path.exists() else run()
+assert results["draws"].unique().to_list() == [10_000]
+assert results["seed"].unique().to_list() == [20261217]
+assert results.height == 6 + 8 * len(v)
+chapter = results.filter((pl.col("n") == 500) & (pl.col("rho") == 0.5))
+base = chapter.filter(pl.col("case") == "Additive")
+both = pl.concat([chapter.filter(pl.col("case") == "Pooled"), base])
+table(["Method", "Slope SD", "Mean SE", "5% normal", "5% t"],
+      [(r["method"], f"{r['sd']:.5f}", f"{r['mean_se']:.5f}",
+        f"{r['z_05']:.2%}", f"{r['t_05']:.2%}")
+       for r in both.iter_rows(named=True)])
+```
+
+For pooled OLS the mean NW standard error is about 0.01465, while the slope varies across samples with a standard deviation of 0.18229.
+After interacting by year, the corresponding numbers are 0.01733 and 0.01787.
+Absorbing the year shocks greatly reduces the sampling variance of the estimated slope.
+The mean SE rises as we move from a single Bartlett lag to all nine lags and then remove the taper.
+Firm clustering gives rejection rates close to 5% under both reference distributions in this design.
+The two estimates that retain the FM-t component give plausible average SEs but their rejection rates depend appreciably on the choice of critical value.
+
+### Change persistence and panel dimensions
+
+The next table uses the same 1% normal cutoff for every method.
+The first three numerical columns use 500 firms and 10 years.
+The last three use 200 firms and 40 years, the dimensions of [GOT Table 1](https://doi.org/10.2308/accr.2010.85.2.483).
+The column labels give the common value of `rho_X` and `rho_E`.
+
+```{python}
+#| code-summary: "Compare rejection rates using a common cutoff"
+additive = results.filter(pl.col("case") == "Additive")
+designs = [(n, rho) for n in (500, 200) for rho in (0.0, 0.5, 0.8)]
+ratios = {(r["method"], r["n"], r["rho"]): r["z_01"]
+          for r in additive.iter_rows(named=True)}
+table(["Method"] + [f"T={10 if n == 500 else 40}, ρ={rho}" for n, rho in designs],
+      [(name, *(f"{ratios[name, n, rho]:.2%}" for n, rho in designs))
+       for name in v])
+```
+
+The WLS two-way sandwich and the FM variance with added firm covariances can each yield a negative estimated variance.
+For each one, three draws out of 10,000 had nonpositive estimates at $T=10$ and $\rho=0$.
+The reported rejection rates and mean SEs use only positive estimates.
+The output file records how many were excluded.
+
+These calculations use the Python generator throughout.
+[The original MATLAB simulator](https://github.com/iangow/got/blob/main/Code/matlab/GetData.m) uses a different error scale, initial conditions and treatment of year shocks.
+In particular, it treats `Xvol` and `Evol` as variance shares and gives persistence to the firm components.
+The Python generator treats them as loadings and propagates the year shocks as well.
+The tables here compare estimators on the chapter's data-generating process.
+
+### Let firms respond differently to a common shock
+
+Add $\delta_t x_{it}$ to the original outcome, with $\delta_t$ independent of the original data, mean zero and standard deviation 0.05.
+Consider independent draws over time and a stationary AR(1) process with coefficient 0.8.
+We continue to test whether the **population mean slope** is one.
+If the target were the average true slope for just the ten realized years, the interpretation would change.
+
+The annual slope rises by exactly $\delta_t$.
+All residuals from the fully interacted regression stay the same.
+Consequently, every within-firm estimate based solely on those residuals stays the same, even though the new variance of the estimated mean includes $\mathrm{Var}(\bar\delta)$.
+
+```{python}
+#| code-summary: "Refit a perturbed panel and compare 5% rejection rates"
+delta = np.random.default_rng(813).normal(0, 0.05, T)
+shifted, same_g, _ = annual_fit(X, Y + X * delta)
+assert_allclose(shifted, b + delta, atol=1e-12, rtol=0)
+assert_allclose(same_g, g, atol=1e-12, rtol=0)
+cases = ["Additive", "IID slope", "AR slope"]
+by_case = {(r["case"], r["method"]): r for r in chapter.iter_rows(named=True)}
+def comparison(name):
+    return [by_case[case, name] for case in cases]
+
+table(["5% test, common normal cutoff", "Additive", "IID slope", "AR slope"],
+      [("Slope SD", *(f"{r['sd']:.5f}" for r in comparison("FM-t")))]
+      + [(name, *(f"{r['z_05']:.2%}" for r in comparison(name)))
+         for name in ["FM-t", "FM-NW(1)", "Firm NW(T-1) adjusted",
+                      "Firm cluster (CR1)", "WLS two-way", "FM + firm covariances"]])
+```
+
+With independent slope shocks, retaining the variation across years improves inference.
+When the slope shocks persist, different firms in different years can move together.
+Neither matching firm identifiers nor the ordinary two-way correction captures all those pairs.
+This is the problem addressed by work on [two-way clustering with serially correlated time effects](https://arxiv.org/abs/2201.11304).
+With ten years, even 500 firms give us only ten realizations of a common slope shock.
+
+## What the exercise establishes
+
+Sum coding solves the weighting problem for the entire coefficient vector.
+For the slope in the Chapter 5 design, the useful information comes from same-firm products across years.
+With many independent firm histories after absorbing year effects, there is little reason to downweight the more distant pairs.
+The resulting estimator is the usual firm-clustered covariance of a linear contrast.
+
+The extra term in the FM variance is a way to retain uncertainty from shocks shared within a year.
+Its usefulness depends on which covariances persist across years.
+A larger cross-section cannot solve the problem of learning persistent common slope shocks from ten annual observations.
+
+## Reproduce the calculations
+
+The companion script `fm_panel.py` calls `era_pl.get_got_data()` for every base draw.
+It uses matrix calculations for speed.
+The checks in this note compare those formulas with fitted regressions on the same observations.
+The seed is 20261217, with separate streams for each design and for the extra slope shocks.
+The CSV includes both 1% and 5% tests, the mean variance, the empirical standard deviation and the number of nonpositive variances.
+With the project environment active, run the following commands from the repository root.
+
+```{bash}
+#| eval: false
+cd research/fm-panel
+python fm_panel.py --workers 6
+quarto render fm-panel.qmd
+```
+
+The note reads `simulation.csv` if present and otherwise runs the simulation in one process.
+The calculations here used `era-py` 0.0.38, `statspai` 1.46.3 and `statsmodels` 0.15.0.

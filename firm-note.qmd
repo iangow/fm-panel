@@ -1,0 +1,547 @@
+---
+title: "Using firm histories to estimate Fama-MacBeth standard errors"
+subtitle: "Research note"
+format:
+  html:
+    toc: true
+    toc-title: "In this note"
+    embed-resources: true
+    html-math-method: mathml
+    theme: default
+    include-in-header:
+      text: |
+        <style>
+        :root { --bs-link-color: #00675e; --bs-link-hover-color: #054540; }
+        main { font-family: Georgia, serif; font-size: 1.08rem; line-height: 1.6; color: #162e3b; }
+        h1, h2, h3, table, .subtitle, .caption { font-family: system-ui, sans-serif; }
+        h1.title { font-weight: 700; letter-spacing: -.035em; }
+        .subtitle { text-transform: uppercase; letter-spacing: .12em; color: #00675e; font-size: .85rem; }
+        h2 { margin-top: 2.4rem; color: #0c4550; font-size: 1.6rem; }
+        h3 { font-size: 1.16rem; color: #00675e; }
+        table { font-variant-numeric: tabular-nums; font-size: .91rem; }
+        table thead { color: #0c4550; background-color: #edf6f3; }
+        .math.display { overflow-x:auto; }
+        </style>
+---
+
+A panel of 500 firms observed for 40 years gives us 39 adjacent pairs of annual Fama-MacBeth slopes.
+It also gives us 19,500 pairs of observations on the same firm in consecutive years.
+The pairs overlap and share shocks, but they contain information that is lost when we retain only the 40 slopes.
+
+We use the dispersion of the slopes to allow for cross-sectional dependence and firm histories to adjust for serial dependence.
+Every method estimates the same average slope.
+
+**How much do firm histories help?**
+With 40 periods, strongly persistent firm shocks and industry shocks that are independent across periods, a nominal 5% test rejects a true null 18.74% of the time using conventional Fama-MacBeth standard errors.
+With six Newey-West lags, the rate falls to 14.61% using the slopes and to 7.38% using firm histories.
+With **600 periods**, the corresponding six-lag rates are much closer at **9.50% and 8.88%**.
+
+At 40 periods, extending the firm correction to 39 lags gives a rejection rate of 5.15%.
+**Clustering by firm and period (CL-2)** in a weighted regression that gives exactly the FM slope requires no lag choice.
+It yields 4.81% at 40 periods and 5.53% at 600.
+Both approaches miss dependence across firms that persists over time.
+
+In our monthly stock return regressions, residuals show little persistence.
+Yet the book-to-market slope has an autocorrelation of 0.340 with controls.
+Six-lag FM-NW increases its standard error by 31%.
+
+### What GOT found about FM-NW
+
+[Fama and MacBeth (1973)](https://doi.org/10.1086/260061) estimate a sequence of cross-sectional regressions.
+Inference based on the dispersion of the slopes allows firms in the same year to move together.
+Positive serial correlation in the slope errors can make the average look too precise.
+
+[Gow, Ormazabal and Taylor (2010, hereafter GOT)](https://doi.org/10.2308/accr.2010.85.2.483) call the conventional procedure FM-t and the application of Newey-West to the coefficient series FM-NW.
+Their Table 1 reports the following rejection rates for a true null at the **1% level**.
+
+| Persistence of the firm components | FM-t | FM-NW, one lag |
+|:------------------------------------|-----:|---------------:|
+| 0 | 1.7% | 1.9% |
+| 0.5 | 4.9% | 3.2% |
+| 0.8 | 24.3% | 16.0% |
+
+GOT used 200 firms, 40 periods, 1,000 simulations and normal critical values for these tests.
+The rates in each row were unchanged across the four levels of cross-sectional correlation.
+The annual intercepts absorbed the common year shocks in [GOT's simulation](https://github.com/iangow/got/blob/main/Code/matlab/GetData.m).
+In the experiments below, industry shocks survive those intercepts.
+We can then ask how well the correction works without knowing industry membership.
+
+## The missing covariance
+
+Let $b_t$ denote the slope estimated in period $t$, let $\bar b$ be the average of the $T$ slopes, and write $d_t=b_t-\bar b$.
+Suppose the slopes have a common expectation $\beta$ and covariance matrix $\Omega$.
+The usual FM-t estimator of the variance of the average is
+
+$$
+V_0 = \frac{1}{T(T-1)} \sum_{t=1}^{T} d_t^2.
+$$
+
+Taking expectations in $\sum_t d_t^2 = \sum_t (b_t-\beta)^2 - T(\bar b-\beta)^2$ gives an exact identity.
+
+$$
+\mathrm{Var}(\bar b) - E[V_0]
+= \frac{2}{T(T-1)}\sum_{s<t}\Omega_{ts}.
+$$
+
+Positive serial covariance raises the variance of the mean and reduces the expected dispersion of the slopes around that mean.
+The identity allows the variances to differ across periods.
+
+### Two ways to estimate the same lagged terms
+
+Consider the following family of variance estimates, with $L$ lags and Bartlett weights.
+
+$$
+V_L = V_0 + \frac{2}{T(T-1)} \sum_{h=1}^{L}
+\left(1-\frac{h}{L+1}\right)\sum_{t=h+1}^{T}\widehat C_{t,t-h}.
+$$
+
+**FM-NW** uses $\widehat C_{ts}=d_t d_s$.
+When a persistent firm effect moves all the slopes in a sample together, subtracting their sample mean removes much of its influence.
+[Petersen (2009)](https://doi.org/10.1093/rfs/hhn053) explains the problem for adjustments based on estimated first-order autocorrelation.
+At the extreme, adding every coefficient cross-product without tapering gives zero variance because the deviations sum to zero.
+
+**The proposed correction** pairs observations on the same firm.
+For a regression of $y$ on a constant and $x$ in each period, let $z_{it}=x_{it}-\bar x_t$ and let $\hat u_{it}$ be the residual from that period's regression.
+Define
+
+$$
+q_{it}=\frac{z_{it}\hat u_{it}}{\sum_j z_{jt}^2},
+\qquad \widehat C_{ts}=\sum_i q_{it}q_{is}.
+$$
+
+For lag one, multiply each firm's contribution in period 2 by its contribution in period 1 and sum across firms.
+Repeat for periods 3 and 2, and so on.
+The contributions sum to zero across firms each period, but can be persistently positive or negative for a particular firm.
+Only the lagged products change, leaving the entire FM-t term in place.
+
+A single regression with a separate intercept and slope for every period yields the same estimates and residuals.
+Taking the simple average of its slopes gives the FM estimate without weighting the observations.
+Applying ordinary panel Newey-West to that regression would also use firm products at lag zero.
+Keeping $V_0$ lets the slopes reflect contemporaneous dependence across firms.
+
+## CL-2 with the Fama-MacBeth slope
+
+With one regressor, fit a common slope and a separate intercept for each period.
+Let $S_t=\sum_i z_{it}^2$ and give every observation in period $t$ a weight of $1/S_t$.
+After removing the period means, the weighted least squares (WLS) slope is
+
+$$
+\hat b_W =
+\frac{\sum_t S_t^{-1}\sum_i z_{it}(y_{it}-\bar y_t)}
+     {\sum_t S_t^{-1}\sum_i z_{it}^2}
+=\frac{\sum_t b_t}{T}=\bar b.
+$$
+
+The weights give every period the same contribution to the denominator, even if the number of firms or the dispersion of the regressor changes over time.
+Each period must have positive $S_t$.
+
+For example, suppose two periods have slopes of 1 and 2, with $S_1=100$ and $S_2=400$.
+An unweighted common-slope regression with period intercepts gives the second period four times as much weight as the first, yielding a slope of 1.8.
+Giving the observations weights of 1/100 and 1/400, respectively, gives the FM slope of 1.5.
+
+### What enters the two-way variance?
+
+Let $\hat u^W_{it}$ be the residual from this common-slope regression.
+The weighted score for the slope after removing the period means is
+
+$$
+w_{it}=\frac{z_{it}\hat u^W_{it}}{S_t}
+=q_{it}+d_t\frac{z_{it}^2}{S_t},
+\qquad \sum_i w_{it}=d_t.
+$$
+
+This last equality is why the choice of regression matters.
+With a separate slope in every period, the corresponding scores sum to zero within each period.
+With a common slope, their sum measures how far that period's slope is from the FM average.
+
+[Two-way clustering](https://www.sciencedirect.com/science/article/pii/S0304405X10001923) adds the firm and period components and subtracts their intersection.
+With $N$ firms, $T$ periods and $n$ distinct firm-period observations, the slope variance is
+
+$$
+V_{\mathrm{CL2}}=\frac{1}{T^2}
+\left[c_N\sum_i\left(\sum_t w_{it}\right)^2
++c_T\sum_t d_t^2-c_n\sum_{i,t}w_{it}^2\right].
+$$
+
+The **CL-2** entries use [GOT's finite-sample adjustment](https://github.com/iangow/got/blob/main/Code/matlab/clusterreg.m) separately for each component.
+For $G$ clusters, $c_G=[(n-1)/(n-k)]\,G/(G-1)$, where $k=T+1$ counts the period intercepts and common slope.
+This applies GOT's clustering calculation to the weighted regression.
+[GOT's original experiment](https://github.com/iangow/got/blob/main/Code/matlab/CoreSimulation.m#L23-L29) used pooled OLS with one intercept.
+
+For each simulated panel, we compute the weighted slope and check it against the average of the cross-sectional slopes.
+We hold the critical value fixed across methods within each comparison so the rejection rates differ only because of the standard errors.
+
+## The 40-period experiment
+
+The design adds industry shocks to the [Chapter 5 simulation](https://iangow.github.io/era_pl_book/stat-inf.html#sec-dependence).
+There are 500 firms in 50 equally sized industries observed for 40 years, the number of periods in GOT.
+For every firm and year, $y_{it}=x_{it}+e_{it}$.
+The regressor and error are independent processes with the same variance components.
+For either variable, the observation for firm $i$ in industry $g$ has the form
+
+$$
+v_{it} = A_t + \sqrt{1-\lambda}\,F_{it} + \sqrt{\lambda}\,I_{gt}.
+$$
+
+The three components are independent and Gaussian.
+The common component has variance $0.75^2$ and each of the two other components has variance $1-0.75^2$ before weighting.
+The annual intercept absorbs the common component.
+With $\lambda=0.25$, two firms in the same industry share a quarter of the remaining variation in each variable.
+The industry shocks are independent across years.
+The firm components follow independent stationary AR(1) processes with autocorrelation 0.8.
+
+For example, two banks can both be affected by a credit shock this year.
+A given bank's own shock may also persist into next year.
+The credit shock does not carry over to the other bank next year.
+Here FM-t captures the first source of variation, and matching a bank to itself across years supplies information about the second.
+
+### One coefficient, different standard errors
+
+All methods, including CL-2, use the same 10,000 samples and the same FM slope.
+The standard deviation of the 10,000 estimates of the average slope is **0.01313**.
+The last two columns give rejection rates for two-sided 5% tests of the true null that the slope is one.
+
+| Variance calculation | Mean SE | Normal | Student, 39 df |
+|:---------------------|--------:|-------:|--------------:|
+| FM-t | 0.00864 | 19.97% | 18.74% |
+| FM-NW, one lag | 0.00936 | 16.96% | 15.78% |
+| Same firm, one lag | 0.00964 | 15.35% | 14.11% |
+| FM-NW, six lags | 0.01023 | 15.67% | 14.61% |
+| Same firm, six lags | 0.01167 | 8.13% | 7.38% |
+| FM-NW, 39 lags | 0.00653 | 37.25% | 36.03% |
+| Same firm, 39 lags | 0.01284 | 5.76% | 5.15% |
+| Same firm, all pairs at full weight | 0.01308 | 5.42% | 4.70% |
+| CL-2, weighted regression | 0.01303 | 5.50% | 4.81% |
+
+At each bandwidth the two methods differ only in where the lagged products come from.
+Extending the bandwidth from six to 39 improves the firm correction and makes conventional FM-NW substantially worse.
+The 39-lag calculation gives weights of 39/40 at lag one and 1/40 at lag 39.
+The CL-2 mean standard error of 0.01303 is close to the sampling standard deviation.
+
+## How much does the lag choice matter?
+
+[GOT's simulation code](https://github.com/iangow/got/blob/main/Code/matlab/CoreSimulation.m#L39-L56) uses one lag for FM-NW and allows up to $T-1$ lags for Newey-West applied to the pooled regression.
+[Bali, Engle and Murray (2016, BEM)](https://www.wiley.com/en-us/empirical-asset-pricing-the-cross-section-of-stock-returns-p-9781118095041) use six lags for FM-NW in Table 6.2.
+We first compare bandwidths at 40 periods.
+
+### A cost of estimating the mean
+
+Even if the slopes are independent with common variance $\sigma^2$, two different deviations from the sample mean have expected product $-\sigma^2/T$.
+Substituting this expectation in the FM-NW formula gives
+
+$$
+\frac{E[V_L]}{\sigma^2/T}
+=1-\frac{2}{T(T-1)}\sum_{h=1}^{L}(T-h)
+\left(1-\frac{h}{L+1}\right).
+$$
+
+With 40 independent slopes, the expected FM-NW variance at six lags is **85.6%** of the true variance of the mean.
+Extending FM-NW to 39 lags reduces that figure to **34.2%**.
+The firm calculation uses residuals from separate cross-sections, avoiding this particular effect of subtracting the time-series mean.
+
+### Varying firm persistence
+
+Each design uses 10,000 samples and the same industry shocks as before.
+Only the autocorrelation of the firm components in the regressor and error changes.
+The first three rows use the 5% Student cutoff with 39 degrees of freedom for every method.
+The last three apply GOT's 1% normal cutoff to the same samples.
+Numbers in parentheses indicate Bartlett lags.
+
+| Firm persistence | Test | FM-t | FM-NW (6) | Firm (6) | Firm (39) | CL-2 |
+|:-----------------|-----:|-----:|----------:|--------------:|---------------:|------:|
+| 0.0 | 5% | 4.93% | 9.45% | 4.93% | 5.01% | 5.03% |
+| 0.5 | 5% | 7.85% | 10.16% | 5.05% | 4.62% | 4.64% |
+| 0.8 | 5% | 18.74% | 14.61% | 7.38% | 5.15% | 4.81% |
+| 0.0 | 1% | 1.45% | 4.02% | 1.49% | 1.43% | 1.40% |
+| 0.5 | 1% | 2.57% | 4.48% | 1.35% | 1.23% | 1.18% |
+| 0.8 | 1% | 9.46% | 7.23% | 2.48% | 1.32% | 1.19% |
+
+Even with independent years, the six-lag FM-NW test rejects nearly twice as often as the nominal 5% rate.
+At moderate persistence, switching the source of the six lagged products cuts rejections from 10.16% to 5.05%.
+At high persistence, six lags still discount or omit important covariances.
+For example, if the firm components in $x$ and $e$ each have autocorrelation 0.8, their product has autocorrelation 0.64 at lag one.
+The six-lag estimator gives that lag a weight of only 6/7.
+
+These are finite-sample results.
+The [Newey-West consistency result](https://doi.org/10.2307/1913610) permits a growing bandwidth under weak dependence.
+What happens when the coefficient series is much longer and we keep six lags?
+
+## What changes with 600 periods?
+
+In Section 1.3, BEM use 600 months to motivate their choice of six Newey-West lags.
+Their main stock sample covers 594 return months from July 1963 through December 2012 (Section 7.2.1).
+They also use six lags with just 24 annual regressions in Table 6.2.
+
+We repeat the experiment with **600 periods**, holding the number of firms, industry membership and persistence per period fixed.
+This isolates the effect of sample length.
+We next compare these illustrative values with estimates from the monthly BEM replications.
+
+### Holding the lag count fixed
+
+Each row reports rejection rates in 10,000 two-sided 5% tests of a unit slope using the same $t_{T-1}$ critical value for every method, including CL-2.
+Firm AR is the autocorrelation of each firm component.
+Industry shocks are independent over time.
+Numbers in parentheses give the lag count.
+
+| Firm AR | Periods | FM-t | FM-NW (6) | Firm (6) | FM-NW (39) | Firm (39) | CL-2 |
+|:--------|--------:|-----:|----------:|---------:|-----------:|----------:|------:|
+| 0.0 | 40 | 4.93% | 9.45% | 4.93% | 31.75% | 5.01% | 5.03% |
+| 0.0 | 600 | 4.91% | 5.34% | 4.90% | 7.32% | 4.94% | 5.01% |
+| 0.5 | 40 | 7.85% | 10.16% | 5.05% | 32.10% | 4.62% | 4.64% |
+| 0.5 | 600 | 8.15% | 5.84% | 5.54% | 7.21% | 5.23% | 5.19% |
+| 0.8 | 40 | 18.74% | 14.61% | 7.38% | 36.03% | 5.15% | 4.81% |
+| 0.8 | 600 | 20.21% | 9.50% | 8.88% | 8.42% | 5.99% | 5.53% |
+
+**At six lags, the advantage of matching firms shrinks.**
+With firm persistence of 0.8, the difference in rejection rates falls from 7.23 percentage points to 0.62.
+The Monte Carlo standard errors of these paired differences are 0.28 and 0.12 percentage points, respectively.
+Using the same normal cutoff at both sample lengths gives a similar decline, from 7.54 to 0.64 percentage points.
+
+### Why the six-lag estimates are closer
+
+Estimating the mean costs less with a long series.
+With 600 independent slopes the expected FM-NW variance is 99.0% of the target at six lags and 93.6% at 39 lags.
+With moderate persistence, six-lag FM-NW now rejects 5.84% of the time.
+
+The Bartlett weights at six lags are unchanged.
+With strong persistence, the sampling standard deviation is 0.00349, compared with mean standard errors of 0.00304 for FM-NW and 0.00306 for the firm correction.
+Extending the bandwidth to 39 lags brings the rejection rates to 8.42% and 5.99%, respectively.
+
+Using all 599 Bartlett lags gives 33.47% for FM-NW and 5.62% for the firm correction.
+Even with independent slopes, the expected FM-NW variance at $T-1$ lags is only $(T+1)/(3T)$ of the target.
+
+## How persistent are monthly returns and slopes?
+
+As in [Section V of GOT](https://doi.org/10.2308/accr.2010.85.2.483), we start with actual regressions and then construct tests with a known null.
+We use the [reader's companion](https://iangow.github.io/eap_py/) replications of BEM Tables 8.6, 9.10, 10.8, 11.11 and 12.10.
+The sample covers 594 monthly cross-sections of next-month excess returns from July 1963 through December 2012.
+
+We first fit each characteristic separately, with an intercept.
+Beta uses twelve months of daily returns, size is log market capitalization and reversal uses the previous month's return.
+We winsorize each regressor at the monthly 0.5th and 99.5th percentiles and use each model's complete cases.
+
+### Lag-one correlations
+
+| Characteristic | Stocks | X | Return | Residual | Score | Slope | Joint slope |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Beta | 4,424 | 0.969 | -0.017 | -0.046 | -0.045 | -0.018 | 0.135 |
+| Size | 4,779 | 0.996 | -0.014 | -0.043 | -0.057 | 0.105 | 0.268 |
+| Book-to-market | 3,389 | 0.976 | -0.017 | -0.047 | -0.053 | 0.172 | 0.340 |
+| Momentum | 4,409 | 0.883 | -0.017 | -0.046 | -0.049 | 0.104 | 0.233 |
+| Reversal | 4,738 | -0.047 | -0.015 | -0.006 | 0.016 | 0.015 | 0.193 |
+
+The first six numeric columns describe the single-regressor models.
+Stocks gives the average number of stocks per month.
+For the next four columns, we match a stock to itself exactly one month later and pool the pairs.
+X is the regressor less its monthly mean and Score is $q_{it}$.
+The last two columns use consecutive monthly slopes, first in the separate regressions and then in [the regression with all five characteristics](https://iangow.github.io/eap_py/reversal.html#tbl-bem12-fama-macbeth).
+The joint sample averages 3,415 stocks per month and follows Chapter 12's linking rule for book-to-market, which differs slightly from Chapter 10's.
+
+### Tests of zero mean slopes
+
+| Characteristic | FM-t | NW | Firm | CL-2 | Joint FM-t | Joint NW | Joint firm | Joint CL-2 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Beta | -1.79 | -1.96 | -1.80 | -1.80 | -0.75 | -0.70 | -0.75 | -0.75 |
+| Size | -3.20 | -2.89 | -3.21 | -3.21 | -2.86 | -2.32 | -2.86 | -2.86 |
+| Book-to-market | 6.48 | 5.51 | 6.50 | 6.42 | 4.77 | 3.63 | 4.78 | 4.75 |
+| Momentum | 3.39 | 3.09 | 3.39 | 3.39 | 4.00 | 3.13 | 3.99 | 3.95 |
+| Reversal | -10.42 | -10.05 | -10.42 | -10.38 | -16.53 | -12.67 | -16.50 | -16.36 |
+
+The entries are $t$-statistics.
+The first four columns of statistics use separate regressions.
+NW uses six lags of the slopes and Firm uses six lags of the same stock's contributions.
+CL-2 clusters the weighted regression by stock and month.
+
+In the joint regression, the residual correlation is just **-0.006**, yet the book-to-market slope has a correlation of **0.340**.
+Six-lag FM-NW raises the standard error from 0.0495 to 0.0650, a 31% increase over FM-t.
+The methods agree on all ten decisions at 5% using 593 degrees of freedom.
+The single-regressor beta test is borderline under FM-NW ($p=0.05002$).
+
+## Calibrating the 600-period experiment
+
+The earlier experiments gave the regressor and error the same persistence.
+That assumption is difficult to reconcile with monthly returns.
+Log market capitalization has a lag-one correlation of 0.996, while the regression residual has a correlation of -0.043.
+
+We now set the persistence of the regressor and the error separately using the two estimates from each single-regressor specification.
+We keep 600 periods, 500 firms, 50 industries, a 25% industry share and a true slope of one.
+A common shock to all firms drops out when we fit the monthly intercept, so we omit it.
+Each row uses 10,000 draws.
+We use the same innovations across rows.
+
+### Where the persistence enters
+
+Both the firm and industry components of $x$ follow AR(1) processes with the measured correlation of X.
+Industry errors are independent across months.
+Only the firm component of the error persists.
+We choose its AR coefficient so that the error after removing the monthly mean has the measured lag-one residual correlation.
+
+In particular, let $A=(1-\lambda)(1-1/N)$ and $B=\lambda(1-1/G)$ for $G$ industries.
+These are proportional to the firm and industry variances after demeaning.
+A target error correlation of $r_e$ requires a firm error autocorrelation of $r_e(A+B)/A$.
+We treat fitted residual correlations as estimates of these targets.
+
+### Rejection rates for two-sided 5% tests
+
+| Calibration | Slope AR | FM-t | FM-NW (6) | Firm (6) | FM-NW (39) | Firm (39) | CL-2 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Beta | -0.031 | 4.05% | 4.86% | 4.59% | 6.63% | 4.64% | 4.68% |
+| Size | -0.029 | 4.29% | 4.81% | 4.76% | 6.60% | 4.81% | 4.88% |
+| Book-to-market | -0.031 | 4.21% | 4.98% | 4.74% | 6.82% | 4.83% | 4.80% |
+| Momentum | -0.028 | 4.07% | 4.85% | 4.60% | 6.75% | 4.62% | 4.73% |
+| Reversal | -0.002 | 4.59% | 5.00% | 4.60% | 6.82% | 4.61% | 4.67% |
+
+Slope AR is the mean lag-one correlation of the simulated slopes.
+The other entries use a $t_{599}$ cutoff.
+The calibration targets stock-level correlations only.
+Industry membership and the industry variance share are illustrative.
+
+Six-lag FM-NW rejects between 4.81% and 5.00% of the time, compared with 9.50% when both firm components had persistence of 0.8.
+The 39-lag version rejects more frequently in every row.
+
+**What does this calibration miss?**
+For book-to-market, the mean simulated slope autocorrelation is -0.031, compared with 0.172 in the single-regressor replication.
+Matching the two stock-level correlations misses the positive dependence in the slopes.
+A persistent change in the return to a characteristic could affect the monthly slopes and leave the fitted residuals unchanged.
+
+## A placebo using the observed panel
+
+We can also ask how the tests perform when the data retain the observed movements in the slopes over several months.
+In their first two applications, GOT add a randomly generated regressor.
+Here we randomize the sign of an existing regressor after removing its estimated mean effect.
+
+For each target coefficient, subtract $\bar b x_{it}$ from the return and replace $x_{it}$ by $s_t x_{it}$.
+Draw an independent sign $s_t$ of +1 or -1 with equal probability for each block of months.
+All stocks and months in the block share the same sign.
+Leave the controls unchanged.
+The new slope is $s_t(b_t-\bar b)$, so its expected value over sign draws is exactly zero.
+The cross-sectional residuals are unchanged.
+
+### Twelve-month blocks
+
+We randomize the starting position of the blocks, keeping partial blocks at both ends of the 594 months.
+Each row reports rejection rates in 10,000 draws using two-sided 5% tests and 593 degrees of freedom.
+
+| Characteristic | Model | FM-t | FM-NW (6) | Firm (6) | FM-NW (39) | Firm (39) | CL-2 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Beta | Single | 3.45% | 5.63% | 3.45% | 6.57% | 3.45% | 3.45% |
+| Size | Single | 8.69% | 6.59% | 8.71% | 7.17% | 8.71% | 8.71% |
+| Book-to-market | Single | 9.00% | 5.26% | 9.15% | 7.06% | 9.11% | 9.09% |
+| Momentum | Single | 6.75% | 4.39% | 6.77% | 5.52% | 6.79% | 6.77% |
+| Reversal | Single | 7.42% | 7.12% | 7.40% | 6.58% | 7.40% | 7.40% |
+| Beta | Joint | 6.83% | 4.98% | 6.83% | 6.21% | 6.83% | 6.82% |
+| Size | Joint | 11.68% | 5.98% | 11.68% | 7.39% | 11.69% | 11.68% |
+| Book-to-market | Joint | 14.96% | 6.37% | 15.09% | 7.52% | 15.09% | 15.10% |
+| Momentum | Joint | 14.38% | 5.62% | 14.25% | 5.69% | 14.23% | 14.07% |
+| Reversal | Joint | 18.77% | 10.55% | 18.70% | 6.77% | 18.67% | 18.55% |
+
+For book-to-market in the joint regression, FM-t rejects 14.96% of the time, six-lag FM-NW 6.37% and CL-2 15.10%.
+The firm correction tracks FM-t closely at 15.09%.
+Within a block, the sign change preserves both $d_t d_s$ and $q_{it}q_{is}$ before the randomized slopes are recentered.
+The former capture substantial persistence here, while the latter contribute little to the variance estimate.
+
+**The block length matters.**
+With independent monthly signs, FM-t, six-lag FM-NW and CL-2 reject 4.93%, 5.13% and 4.93% of the time.
+With 24-month blocks the rates are 17.07%, 7.43% and 17.11%.
+For blocks of length $K$, two months $h$ apart share a sign draw with probability $\max(1-h/K,0)$.
+Consequently, the variance of the randomized average slope conditional on the data is
+
+$$
+\mathrm{Var}_s(\bar b^*)=\frac{1}{T^2}\left[
+\sum_t d_t^2+2\sum_{h=1}^{K-1}(1-h/K)\sum_{t=h+1}^T d_t d_{t-h}
+\right].
+$$
+
+The design itself imposes Bartlett weights on the observed slope products.
+These rejection rates measure sensitivity to the assumed block length.
+They cannot establish the true rejection rates in BEM.
+
+## When matching firms fails
+
+The key restriction concerns pairs of **different firms in different periods**.
+Let $a_{it}=z_{it}/\sum_j z_{jt}^2$ and let $\varepsilon_{it}$ be the true error net of the common time effect.
+Conditional on the regressor panel $X$, the covariance of the two slope estimates is
+
+$$
+\Omega_{ts}=\sum_i\sum_j a_{it}a_{js}
+\,\mathrm{Cov}(\varepsilon_{it},\varepsilon_{js}\mid X).
+$$
+
+For $t\ne s$, the firm correction estimates the terms with $i=j$ by substituting cross-sectional residuals for the errors.
+It needs the omitted terms to sum to zero or be negligible, and enough independent information to estimate the retained terms.
+Contemporaneous dependence alone need not violate that restriction.
+
+### What if the credit shock persists?
+
+Keep 500 firms and 50 industries.
+Set firm persistence and the industry share to 0.5 and vary the autocorrelation of industry shocks in both the regressor and the error.
+Each row gives rejection rates from 10,000 two-sided 5% tests with a $t_{T-1}$ cutoff.
+
+| Industry AR | Periods | FM-t | FM-NW (6) | Firm (6) | FM-NW (39) | Firm (39) | CL-2 | Industry (39) |
+|:------------|--------:|-----:|----------:|---------:|-----------:|----------:|------:|--------------:|
+| 0.0 | 40 | 5.70% | 9.44% | 5.19% | 31.45% | 5.09% | 5.05% | 5.27% |
+| 0.0 | 600 | 5.45% | 5.45% | 4.99% | 7.09% | 4.92% | 4.80% | 4.96% |
+| 0.5 | 40 | 12.30% | 10.92% | 9.62% | 32.39% | 9.11% | 8.92% | 5.54% |
+| 0.5 | 600 | 13.53% | 6.47% | 10.68% | 7.70% | 10.16% | 10.08% | 5.84% |
+| 0.8 | 40 | 31.76% | 16.56% | 23.89% | 36.46% | 21.69% | 21.27% | 6.01% |
+| 0.8 | 600 | 33.01% | 10.14% | 25.38% | 8.26% | 23.33% | 22.71% | 6.71% |
+
+**The ranking reverses.**
+With 600 periods and industry persistence of 0.8, six-lag FM-NW rejects 10.14% of the time and the firm correction rejects 25.38%.
+CL-2 rejects 21.27% of the time at 40 periods and 22.71% at 600.
+The series of slopes reflects the persistence of shocks shared by different banks.
+Both CL-2 and the firm correction omit the covariance between one bank's error today and another bank's error later.
+
+The last column sums the contributions within each industry and period before forming the lagged products.
+With 40 periods and industry persistence of 0.8, pairs of different firms account for 81% of the average industry correction to the FM-t variance.
+This diagnostic requires knowing which firms share the persistent shocks.
+
+### A further limitation
+
+Both the proposed adjustment and CL-2 can yield a negative variance estimate.
+All variance estimates were positive in these simulations.
+
+## Why CL-2 and the firm correction are close
+
+To separate the choice of residuals from the finite-sample adjustment, temporarily give all three components of CL-2 the same multiplier $T/(T-1)$.
+The period component then equals the FM-t variance.
+Subtracting the intersection from the firm component leaves just the products for the same firm in different periods.
+
+$$
+V_{\mathrm{common}}=V_0+\frac{2}{T(T-1)}\sum_{s<t}\sum_i w_{it}w_{is}.
+$$
+
+This is the untapered firm correction with the common-slope residuals in place of the separate cross-sectional residuals.
+The two point estimates coincide exactly.
+Their standard errors can differ.
+
+With firm persistence of 0.8 and independent industry shocks, the 5% tests using the common multiplier reject 4.68% of the time at 40 periods and 5.61% at 600.
+Using the separate cross-sectional residuals and giving every pair full weight yields 4.70% and 5.67%.
+Using GOT's separate multipliers gives the CL-2 rates of 4.81% and 5.53% reported in the tables.
+
+### What if there are several regressors?
+
+One set of scalar weights need not reproduce all FM coefficients in a regression with several common slopes.
+To recover a particular coefficient, let every other coefficient vary by period.
+Within each period, regress the target regressor on the remaining columns of the design matrix.
+Use the residuals as $z_{it}$ and weight by the reciprocal of their sum of squares as before.
+Clustering the weighted fit by firm and period gives CL-2 for that coefficient.
+
+Repeat for each coefficient of interest.
+The accompanying code checks both slopes and the intercept on an unbalanced panel with two regressors.
+The separate fits do not provide a covariance matrix for joint tests.
+
+### Scope and reproducibility
+
+The Gaussian simulations use balanced panels, a fixed slope and independent innovations for the regressor and error.
+A persistent common shock to the true slope can move every estimated slope while leaving all cross-sectional residuals unchanged.
+Firm histories then cannot identify that source of uncertainty about the long-run mean.
+
+The accompanying code reproduces the simulations and records both 1% and 5% tests.
+At a true rejection probability of 5%, the Monte Carlo standard error for 10,000 draws is about 0.22 percentage points.
+The code checks the simulated inputs against the Chapter 5 generator, the FM calculations against StatsPAI and the weighted CL-2 variance against statsmodels.
+
+**Conclusion.**
+When serial dependence is confined to firms, weighted CL-2 performs about as well here as the untapered firm correction and requires no bandwidth choice.
+When industry shocks persist, a long series of slopes contains information that both procedures discard.
+In the BEM replications, weak serial dependence in stock residuals coexists with persistent monthly slopes.

@@ -1,0 +1,7 @@
+/.quarto/
+**/*.quarto_ipynb
+/fm-panel.html
+/industry.html
+/firm-note.html
+/firm-note-source.zip
+/output/
