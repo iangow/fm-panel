@@ -1,6 +1,8 @@
 # Using firm histories to estimate Fama-MacBeth standard errors
 
-The source for the note is in `firm-note.qmd`.
+The [main note](firm-note.qmd) compares ways of estimating Fama-MacBeth standard errors in simulations and monthly stock return regressions.
+Two earlier notes show how to [obtain the Fama-MacBeth slope from a panel regression](fm-panel.qmd) and examine [what happens when firms share industry shocks](industry.qmd).
+
 The baseline simulations use 500 firms in 50 equal-sized industries.
 Each of the six dependence designs is run with both 40 and 600 periods for a total of 120,000 simulated panels.
 The longer series approximates the length of the monthly stock sample in Bali, Engle and Murray (2016).
@@ -8,22 +10,34 @@ The parameters are fixed per period across sample lengths.
 The first table contains published results from [Gow, Ormazabal and Taylor (2010), Table 1](https://doi.org/10.2308/accr.2010.85.2.483).
 The remaining tables use the supplied simulation results and aggregate estimates from the monthly replications.
 
-## Reproduce the results
+## Check the results and render the notes
 
-Run these commands in the extracted directory using Python 3.12 in a virtual environment.
-The simulation uses NumPy, SciPy and Polars.
-The other packages support the independent checks against the Chapter 5 generator and reference estimators.
+Run these commands from the repository root with [uv](https://docs.astral.sh/uv/) and [Quarto](https://quarto.org/) installed.
+The supplied CSV files contain the simulation results and aggregate estimates needed to check all nine tables in the main note and render all three notes.
+These steps require no stock-level data.
 
 ```sh
-python -m pip install -r requirements.txt
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install -r requirements.txt jupyter==1.1.1
+python check_note.py
+QUARTO_PYTHON="$VIRTUAL_ENV/bin/python" quarto render --to html
+```
+
+Open `firm-note.html` for the main note and `fm-panel.html` and `industry.html` for the earlier experiments.
+
+## Rerun the simulations
+
+To replace the main note's simulation results, run the following commands in the same environment.
+
+```sh
 python firm_note.py --workers 4
 python bem_simulation.py
 python check_note.py
-quarto render firm-note.qmd --to html
 ```
 
-Running the simulation replaces `firm_note.csv` with results for 10,000 draws per design and sample length.
-To check the supplied results directly, skip both simulation commands.
+The first script replaces `firm_note.csv` with results for 10,000 draws per design and sample length.
+The second replaces `bem_simulation.csv` using the estimates in `bem_monthly.csv`.
 The seed and design parameters are at the top of `firm_note.py`.
 The same innovations are used across designs at a given sample length, and all methods share each simulated panel.
 Different sample lengths have separate random streams.
@@ -84,8 +98,7 @@ Run `python fm_cl2.py` to compare all three coefficients with the averages from 
 ## Monthly applications
 
 The four application tables use aggregate results in five CSV files.
-The source archive contains no stock-level observations.
-Run `python bem_tables.py` from the extracted directory to recreate the tables from those CSV files.
+Run `python bem_tables.py` from the repository root to recreate the tables from those CSV files.
 Run `python bem_simulation.py` to regenerate `bem_simulation.csv` using only `bem_monthly.csv` and the packages in `requirements.txt`.
 The five calibrations each use 10,000 independent panels of 500 firms in 50 equally sized industries over 600 periods.
 They share innovations across calibrations.
@@ -102,14 +115,14 @@ For book-to-market, [`build_bm()`](https://iangow.github.io/eap_py/eap_pl/refere
 The two specifications also differ in the observations required to have complete data.
 Winsorization by formation month precedes the complete-case filter.
 
-In the companion checkout, run the following command with the path to the extracted script.
+If `eap_py` and `fm-panel` are sibling directories, run the following command from the root of `eap_py` using the companion's environment.
 
 ```sh
-uv run --no-sync python /path/to/bem_application.py
+uv run --no-sync python ../fm-panel/bem_application.py
 ```
 
 The script writes the four aggregate files alongside itself.
-After rebuilding them, run `python bem_simulation.py` again in the extracted directory to update the calibration.
+After rebuilding them, run `python bem_simulation.py` again in `fm-panel` to update the calibration.
 The files use formation dates from June 1963 through November 2012 for returns from July 1963 through December 2012.
 The first four stock-level autocorrelations in the note pool pairs of observations from consecutive months on the same stock.
 The CSV fields `rho_x`, `rho_y`, `rho_e`, `rho_q` and `rho_b` refer to the monthly demeaned characteristic, excess return, residual, contribution to the slope and monthly slope, respectively.
@@ -136,7 +149,7 @@ The HTML needs only Quarto (tested with 1.11.9).
 To reproduce the supplied PDF layout on macOS, use the following additional commands with Pandoc on the path and the standard Georgia and Arial font families installed.
 
 ```sh
-python -m pip install -r requirements-print.txt
+uv pip install -r requirements-print.txt
 python print_note.py
 ```
 

@@ -549,7 +549,6 @@ With the project environment active, run the following commands from the reposit
 
 ```{bash}
 #| eval: false
-cd research/fm-panel
 python fm_panel.py --workers 6
 quarto render fm-panel.qmd
 ```

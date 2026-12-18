@@ -419,7 +419,7 @@ A favorable rejection rate at one nominal level settles neither question.
 
 ## Reproduction
 
-Run these commands from `research/fm-panel` with the project's Python environment active.
+Run these commands from the repository root with the project's Python environment active.
 
 ```{bash}
 #| eval: false

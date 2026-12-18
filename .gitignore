@@ -1,5 +1,14 @@
+/.env
+/.venv/
+/.jupyter/
+/.mplconfig/
+/.ruff_cache/
+__pycache__/
+.ipynb_checkpoints/
+*.parquet
 /.quarto/
 **/*.quarto_ipynb
+**/*.quarto_ipynb_[0-9]*
 /fm-panel.html
 /industry.html
 /firm-note.html
